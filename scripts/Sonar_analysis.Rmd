@@ -1,6 +1,8 @@
 ---
 title: "Sonar Dataset - PCA, CLUSTERING E CLASSIFICAZIONE"
-output: html_document
+output: 
+  html_document:
+      theme: lumen
 date: "18-02-2026"
 ---
 
@@ -38,7 +40,7 @@ In questa sezione l'obiettivo è quello di analizzare brevemente il dataset, evi
 
 ```{r pt_1}
 
-data <- read.csv('Sonar.csv')
+data <- read.csv('../data/Sonar.csv')
 
 
 num_obs <- nrow(data)
@@ -477,7 +479,7 @@ Questo grafico mostra come l'accuratezza è cambiata durante la cross-validation
 
 -   *svmRadial regola il costo e utilizza un singolo valore di sigma basato sulla funzione sigest di kernlab.*
 
-L'accuratezza massima è ottenuta per un costo dal valore di `r model_SVM$bestTune[,2]` e sigma pari a `r model_SVM\$bestTune[,1]\`.
+L'accuratezza massima è ottenuta per i seguenti iperparametri:
 
 ```{r}
 print(model_SVM$bestTune)
