@@ -1,0 +1,642 @@
+---
+title: "Sonar Dataset - PCA, CLUSTERING E CLASSIFICAZIONE"
+output: html_document
+date: "18-02-2026"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+	echo = TRUE,
+	message = FALSE,
+	warning = FALSE,
+	fig.align = "center",
+	fig.width = 8,
+	fig.height = 6
+	
+)
+```
+
+```{r libraries, include=FALSE}
+if (!require("mlbench")) install.packages("mlbench")       # Dataset Sonar (Mine vs Rocks)
+if (!require("tidyverse")) install.packages("tidyverse")   # Suite per manipolazione (dplyr) e visualizzazione (ggplot2)
+if (!require("factoextra")) install.packages("factoextra") # Estrazione e visualizzazione elegante di PCA e Clustering
+if (!require("cluster")) install.packages("cluster")       # Algoritmi di partizionamento e metriche di validazione
+if (!require("caret")) install.packages("caret")            
+
+library(mlbench)
+library(tidyverse)
+library(factoextra)
+library(cluster)
+library(caret)
+```
+
+## PARTE 1: ANALISI ESPLORATIVA (EDA)
+
+In questa sezione l'obiettivo è quello di analizzare brevemente il dataset, evidenziando le caratteristiche dei dati del dataset Sonar.
+
+### Caricamento e descrizione del dataset
+
+```{r pt_1}
+
+data <- read.csv('Sonar.csv')
+
+
+num_obs <- nrow(data)
+num_var <- ncol(data)
+missing_val <- sum(is.na(data))
+summary(data[,(-1:-55)])
+```
+
+-   Il dataset comprende **`r num_obs` osservazioni.**
+-   Ogni osservazione è rappresentata da **`r num_var` variabili**, che indicano le frequenze sonore delle rilevazioni, di cui l'ultima rappresenta l'etichetta dell'osservazione, che può essere "M" (mine) o "R" (rocce).
+-   All'interno del dataset sono presenti **`r missing_val` osservazioni** con valori "NA".
+
+```{r}
+head(data[,-1:-55])
+```
+
+L'ultima colonna del dataset contiene le `Label`, ovvero le etichette delle osservazioni, relative a:
+
+-   M , R = Mine, Rocce.
+
+```{r}
+# quante Mine e Rocce?
+print(table(data$Label))
+
+```
+
+### Necessità di Standardizzazione
+
+Sebbene le 60 variabili siano già espresse in un range simile [0, 1], la standardizzazione rimane un passaggio critico:
+
+1.  **Omogeneità nella PCA:** La PCA è estremamente sensibile alla varianza. Senza standardizzazione, una variabile con una deviazione standard leggermente superiore verrebbe interpretata dall'algoritmo come "più informativa", distorcendo l'orientamento degli autovettori verso quella specifica dimensione.
+
+2.  **Distanze nel Clustering**: Algoritmi come il K-means utilizzano la distanza. Variabili non scalate creerebbero uno spazio in cui certi assi sono dilatati, rendendo il calcolo della prossimità geometricamente scorretto.
+
+3.  **Ottimizzazione della Convergenza**: Molti classificatori (come SVM) convergono più rapidamente e con risultati più stabili quando le feature sono centrate nello zero e hanno varianza unitaria.
+
+*Nota: in questa analisi è stato utilizzato il dataset normale, non standardizzato, poiché ha prodotto risultati migliori.*
+
+```{r}
+# Estrazione delle sole feature numeriche (rimuoviamo la colonna 61)
+data_scaled <- scale(data[, 1:60], center = TRUE, scale = TRUE)
+
+#Sonar colonne numeriche
+sonar_numeric <- data[,1:60]
+
+boxplot(data[, 1:60], 
+        xlab = "Frequenze", 
+        ylab = "Valore", 
+        col = c("orange", "steelblue"),
+        main = "Confronto Frequenze: R vs M")
+
+legend("topright",                    
+       legend = c("R", "M"),
+       fill = c("orange", "steelblue"),    # Colori corrispondenti
+       title = "Legenda Classi")
+
+boxplot(data_scaled, 
+        xlab = "Frequenze", 
+        ylab = "Valore", 
+        col = c("orange", "steelblue"),
+        main = "SCALED - Confronto Frequenze: R vs M")
+
+legend("topright",                    
+       legend = c("R", "M"),
+       fill = c("orange", "steelblue"),    # Colori corrispondenti
+       title = "Legenda Classi")                      
+
+```
+
+## PARTE 2: ANALISI IN PCA
+
+### Esecuzione della PCA
+
+Applichiamo la decomposizione ai valori singolari (SVD) per proiettare i dati in uno spazio a dimensionalità ridotta, questa è la caratteristica principale della tecnica PCA, che consente quindi di estrarre le features più importanti riducendo la dimensionalità delle variabili.
+
+In un contesto con molte variabili, come questo dataset, la riduzione di dimensionalità è essenziale per effettuare un'analisi efficace.
+
+```{r pca, fig.align='center', fig.dim=c(8,6)}
+
+# PCA con centraggio e scalatura (standardizzazione interna)
+pca_res <- prcomp(sonar_numeric)
+
+# Visualizzazione degli individui nel piano delle prime due PC
+fviz_pca_ind(pca_res, 
+             geom.ind = "point", 
+             col.ind = data$Label, 
+             addEllipses = TRUE, 
+             ellipse.level = 0.95,
+             legend.title = "Classificazione Reale",
+             title = "Proiezione PCA: Differenziazione M vs R")
+
+```
+
+Il grafico ottenuto presenta come ascisse ed ordinate le prime due componenti principali. I colori dei livelli di scores sono relativi ad una delle due labels del dataset (M e R). Il grafico mostra anche le ellissi confidenziali, ovvero le regioni di confidenza identificate dall'analisi bivariata.
+
+-   si evidenzia una sovrapposizione centrale dei dati analizzati dalla PCA, con leggera separazione agli estremi.
+
+```{r}
+pc <- as.data.frame(pca_res$x)
+head(pc)[ ,(1:5)]
+```
+
+Possiamo vedere gli *scores* delle prime 5 componenti principali, identificati dalle righe per ogni colonna, relativa ad ogni componente principale ottenuta.
+
+-   Gli **scores** nelle componenti principali rappresentano, per ogni osservazione, la posizione di quella osservazione per quella specifica PC.
+
+```{r}
+head(pca_res$rotation)[,1:5]
+```
+
+Tramite `rotation` possiamo visualizzare i **vettori di loadings** (pesi) di ogni variabile originale per ogni componente principale, indicano *quali variabili sono più importanti* per definire un asse:
+
+-   Notiamo in generale che i loadings sono piuttosto simili, indicando assenza di variabili (frequenze) predominanti, e che quindi non vi sono PC definite interamente da una variabile specifica.
+
+Il `biplot` unisce questi due concetti, visualizzando infatti i nuovi punti delle osservazioni e i vettori dei loadings delle 60 variabili in esame.
+
+```{r biplot, fig.align='center', fig.dim=c(8,6)}
+fviz_pca_biplot(pca_res,
+                repel = FALSE,
+                col.var = "blue",
+                title = "Biplot PC1, PC2"
+                )
+```
+
+In un contesto con meno variabili, il biplot è molto utile per evidenziare la direzione e la correlazione per ogni variabile rispetto alle componenti principali ottenute nell'analisi:
+
+I vettori blu rappresentano le variabili del dataset
+
+-   la loro direzione rappresenta il grado di correlazione (positiva o negativa) e la lunghezza misura l'intensità:
+    -   se il vettore di una variabile è quasi parallela ad una componente principale significa che influenza molto quella PC.
+
+A grandi linee notiamo che le frequenze centrali influenzano negativamente PC1, ovvero la componente principale che spiega la maggior parte della variabilità dei dati.
+
+```{r, fig.align='center'}
+fviz_eig(pca_res,
+          addlabels = TRUE,
+          main = "Scree Plot")
+```
+
+Lo Scree Plot rappresenta, per ogni componente principale, la porzione di **varianza spiegata**, che risulta essere sempre decrescente.
+
+La prima componente (PC1) cattura il 32% della varianza totale, mentre la seconda (PC2) il 20.4%. Una tecnica molto comune per scegliere le componenti principali da considerare per l'analisi è identificare il punto in cui il grafico crea un "gomito", che nel nostro caso risulta essere circa fino alla terza componente principale.
+
+Queste prime dimensioni spiegano gran parte della varianza del nostro dataset, useremo quindi i dati ottenuti dalle prime 3 PC per eseguire i modelli di clustering successivi.
+
+## PARTE 3: CLUSTERING (ANALISI NON SUPERVISIONATA)
+
+Il clustering mira a scoprire se esistono strutture naturali nei dati, che separano M da R, senza utilizzare le etichette di classe fornite dal dataset, come spesso è necessario effettuare nella realtà.
+
+### 3.1 Clustering K-Means dati FULL e PCA
+
+```{r}
+set.seed(123) # Fissiamo il seed per la riproducibilità del processo stocastico del K-means
+
+# K-means sui dati completi 
+# nstart = numero di tentativi nella scelta dei centroidi, per ottenere i risultati migliori
+km_full <- kmeans(sonar_numeric, centers = 2, nstart = 50)
+
+km_pca <- kmeans(pca_res$x[, 1:3], centers = 2, nstart = 50)
+
+km_pca_alli <- ifelse(km_pca$cluster == 1, 2, 1) #allineamento delle classi invertite
+
+table(K_means_Dati_Completi = km_full$cluster, K_means_PCA = km_pca_alli)
+```
+
+C'è **accordo perfetto** sull'assegnazione dei gruppi:
+
+-   l'assegnazione ad entrambi i gruppi da parte dell'algoritmo non si basa sulle etichette, i risultati assumono quindi un significato diverso, il raggruppamento è stato effettuato su caratteristiche della struttura naturale dei nostri dati (es. valori delle frequenze).
+
+```{r}
+fviz_cluster(km_pca, data = pca_res$x[, 1:2],
+             palette = "Set2",
+             geom = "point",
+             ellipse.type = "t", # Ellissi basate sulla distribuzione t
+             ggtheme = theme_minimal(),
+             main = "K-means nello spazio delle PC")
+
+fviz_cluster(km_full, data = data_scaled,
+             palette = "Set2",
+             geom = "point",
+             ellipse.type = "t", # Ellissi basate sulla distribuzione t
+             ggtheme = theme_minimal(),
+             main = "K-means nello spazio dei dati")
+
+```
+
+Il grafico K-means mostra le prime due PC, ovvero in una dimensione osservabile geometricamente, è impossibile visualizzare 3 dimensioni (delle 3 PC).
+
+Il metodo k-means sembra aver diviso correttamente le due tipologie di gruppi (M e R), separando la distribuzione in due gruppi, con una leggera sovrapposizione centrale. - Le percentuali dei due assi coincidono con i valori delle due PC, infatti questo metodo di visualizzazione effettua una PCA interna per visualizzare solo due dimensioni.
+
+### 3.2 Clustering Gerarchico
+
+A differenza del k-means, il clustering gerarchico non richiede di specificare a priori il numero di cluster e costruisce una gerarchia di raggruppamenti attraverso un processo agglomerativo (bottom-up) o divisivo (top-down).
+
+```{r}
+# Calcolo della matrice di distanza sui dati 
+dist_matrix <- dist(sonar_numeric, method = "manhattan")
+
+# Clustering gerarchico con metodo Ward
+# Ward minimizza la varianza intra-cluster ad ogni fusione
+hc_full <- hclust(dist_matrix, method = "ward.D2")
+
+fviz_dend(hc_full, 
+          k = 2, 
+          rect = TRUE,
+          rect_fill = TRUE,
+          rect_border = "steelblue",
+          cex = 0.5,
+          main = "Dendrogramma - Clustering Gerarchico",
+          xlab = "Osservazioni",
+          ylab = "Altezza (Distanza)")
+```
+
+```{r}
+# Clustering gerarchico sulle prime 5 PC
+dist_pca <- dist(pca_res$x[, 1:3], method = "manhattan")
+hc_pca <- hclust(dist_pca,  method = "ward.D2")
+
+fviz_dend(hc_pca, 
+          k = 2, 
+          rect = TRUE,
+          rect_fill = TRUE,
+          rect_border = "coral",
+          cex = 0.5,
+          main = "Dendrogramma - Clustering Gerarchico su PCA (2 componenti)",
+          xlab = "Osservazioni",
+          ylab = "Altezza (Distanza)")
+```
+
+**Confronto HC tra PCA e FULL**
+
+```{r}
+# Taglio del dendrogramma per ottenere 2 cluster
+hc_full_cut <- cutree(hc_full, k = 2)
+hc_pca_cut <- cutree(hc_pca, k = 2)
+
+# Matrice di contingenza tra clustering gerarchico su dati completi e PCA
+table(HC_Completo = hc_full_cut, HC_PCA = hc_pca_cut)
+```
+
+Il clustering sulle prime 2 componenti principali produce un risultato quasi identico a quello sui dati completi:
+
+-   **121+ 63 osservazioni** su 208 sono classificate allo stesso modo;
+
+-   **le osservazioni** restanti sono in disaccordo sul raggruppamento effettuato dai due modelli
+
+```{r}
+# Visualizzazione clustering gerarchico nello spazio dei dati
+fviz_cluster(list(data = data_scaled, cluster = hc_full_cut),
+             palette = "jco",
+             geom = "point",
+             ellipse.type = "convex",
+             ggtheme = theme_minimal(),
+             main = "Clustering Gerarchico - Dati Completi")
+
+# Visualizzazione su 2 PC
+fviz_cluster(list(data = pca_res$x[, 1:2], cluster = hc_pca_cut),
+             palette = "jco",
+             geom = "point",
+             ellipse.type = "convex",
+             ggtheme = theme_minimal(),
+             main = "Clustering Gerarchico - Prime 5 PC")
+```
+
+***Clustering su Dati Completi (Primo grafico):***
+
+-   I due cluster si separano mutualmente lungo i due assi.
+
+-   Si nota una leggera **sovrapposizione** centrale tra i due cluster, suggerendo che nello spazio multidimensionali i confini non siano netti o che solo due dimensioni non sono sufficienti per catturare tutta la separazione.
+
+***Clustering su Prime 2 PC (Secondo grafico)***
+
+-   La visualizzazione mostra solo le prime due PC, ma l'algoritmo è stato eseguito sui dati ottenuti dalle prime 3 PC, che forniscono risultati migliori rispetto a dimensioni inferiori.
+
+-   Il clustering è stato effettuato solo dopo aver ridotto le dimensioni alle prime due Componenti Principali.
+
+-   La struttura appare più "ordinata" graficamente. La separazione è più marcata diagonalmente, lungo gli assi delle due componenti principali
+
+### 3.3 Confronto tra K-means e Clustering Gerarchico dati completi (non PCA)
+
+```{r}
+
+# Confronto tra i due metodi sui dati completi
+table(K_means = km_full$cluster, Gerarchico = hc_full_cut)
+
+# Creazione delle tabelle di contingenza tra i cluster ottenuti e le Label reali
+table_km <- table(Cluster = km_full$cluster, Reale = data$Label)
+table_hc <- table(Cluster = hc_full_cut, Reale = data$Label)
+
+# Calcolo della Purezza (Accuracy del clustering)
+# Si somma il valore massimo di ogni riga (il gruppo predominante) e si divide per il totale
+purity_km <- sum(apply(table_km, 1, max)) / nrow(data)
+purity_hc <- sum(apply(table_hc, 1, max)) / nrow(data)
+
+cat("Purezza K-means:", round(purity_km, 4), "\n")
+cat("Purezza Gerarchico:", round(purity_hc, 4), "\n")
+```
+
+I risultati sulla purezza evidenziano una situazione particolare:
+
+-   Gerarchico = 0.5337, corrisponde esattamente alla proporzione della classe maggioritaria nel dataset Sonar ($111$ osservazioni su $208$ totali $\approx 53.37\%$)
+
+-   L'algoritmo non è riuscito a trovare una struttura che separi le mine dalle rocce. Di fatto, ha creato dei cluster dove la distribuzione delle etichette reali è quasi identica a quella del dataset intero.
+
+Il problema principale risiede nel fatto che i segnali sonar di mine e rocce sono geometricamente sovrapposti nello spazio (visibile anche nel boxplot iniziale).
+
+Senza sapere quali siano le mine (approccio non supervisionato), l'algoritmi vede solo un'unica grande nuvola di punti, e non è in grado di raggruppare correttamente tutti i punti.
+
+K-means invece risulta aver performato meglio rispetto al gerarchico, con una purezza superiore.
+
+```{r}
+
+# 1. Silhouette K-means su dati completi
+sil_km_full <- silhouette(km_full$cluster, dist(sonar_numeric))
+
+# 2. Silhouette K-means su PCA (prime 5 componenti)
+sil_km_pca <- silhouette(km_pca$cluster, dist(pca_res$x[, 1:3]))
+
+# 3. Silhouette Gerarchico su dati completi
+sil_hc_full <- silhouette(hc_full_cut, dist(sonar_numeric))
+
+# 4. Silhouette Gerarchico su PCA (prime 5 componenti)
+sil_hc_pca <- silhouette(hc_pca_cut, dist(pca_res$x[, 1:3]))
+
+avg_sil_km_full <- mean(sil_km_full[, 3])
+avg_sil_km_pca <- mean(sil_km_pca[, 3])
+avg_sil_hc_full <- mean(sil_hc_full[, 3])
+avg_sil_hc_pca <- mean(sil_hc_pca[, 3])
+
+silhouette_summary <- data.frame(
+  Metodo = c("K-means Full", "K-means PCA", "Gerarchico Full", "Gerarchico PCA"),
+  Silhouette_Media = round(c(avg_sil_km_full, avg_sil_km_pca, avg_sil_hc_full, avg_sil_hc_pca), 4)
+)
+print("Indice di Silhouette medio per i 4 modelli:")
+print(silhouette_summary)
+
+par(mfrow = c(2, 2))
+
+# K-means Full
+plot(sil_km_full, col = 1:2, border = NA, 
+     main = paste("K-means Full - Silhouette:", round(avg_sil_km_full, 3)))
+
+# K-means PCA
+plot(sil_km_pca, col = 1:2, border = NA, 
+     main = paste("K-means PCA - Silhouette:", round(avg_sil_km_pca, 3)))
+
+# Gerarchico Full
+plot(sil_hc_full, col = 1:2, border = NA, 
+     main = paste("Gerarchico Full - Silhouette:", round(avg_sil_hc_full, 3)))
+
+# Gerarchico PCA
+plot(sil_hc_pca, col = 1:2, border = NA, 
+     main = paste("Gerarchico PCA - Silhouette:", round(avg_sil_hc_pca, 3)))
+```
+
+L'indice viene calcolato per ogni singolo punto e poi mediato per l'intero dataset. Il valore varia tra **-1** e **+1**:
+
+-   **Valori vicino a +1:** Il punto è molto vicino agli altri membri del suo cluster e molto lontano dai punti degli altri cluster. Il clustering è ottimo.
+
+-   **Valori vicino a 0:** Il punto si trova esattamente sul confine tra due cluster (zona di sovrapposizione).
+
+-   **Valori negativi (vicino a -1):** Il punto è più vicino ai membri di un altro cluster che al proprio. È un segnale di errore nell'assegnazione.
+
+L'analisi della Silhouette ha evidenziato che tutti i modelli hanno identificato correttamente la presenza di 2 clusters principali, ovvero il K ottimale.
+
+Se una barra punta a sinistra (valore sotto lo 0), significa che quel campione è stato assegnato al Cluster A, ma in realtà è più vicino al Cluster B:
+
+-   I risultati sono chiari, nonostante dovrebbe esserci un equilibrio tra i due cluster notiamo come la classe maggioritaria (Mine) raggruppa al suo interno anche valori relativi alla classe opposta, generando cosi valori di Silhouette negativi (i punti sono nella classe errata)
+
+L'indice di Silhouette medio maggiore è stato raggiunto dal modello K-means con 3 PC, ciò potrebbe significare che il modello è stato in grado di raggruppare meglio i punti, scartando le informazioni relative a valori di frequenze inferiori, considerabili come "rumore di fondo":
+
+-   il valore di 0.327 significa che l'algoritmo ha effettivamente trovato una struttura logica nei dati; non è un raggruppamento casuale. Tuttavia, i cluster non sono ancora ben separati (c'è una sovrapposizione significativa).
+
+Conoscere le etichette delle osservazioni garantirà sicuramente modelli più precisi ed accurati, la sovrapposizione delle osservazioni diventa così un problema trascurabile, che nei modelli di clustering abbiamo visto essere un limite importante.
+
+## Parte 4: Analisi di classificazione (Supervisionata)
+
+### 1. Classificazione con diversi algoritmi
+
+Utilizziamo il metodo di Cross-Validation (15-fold) per assicurarci che i modelli non imparino a memoria i dati (overfitting).
+
+```{r}
+set.seed(123)
+
+# 80% train
+trainIndex <- createDataPartition(data$Label, p = .8, list = FALSE)
+
+train_data <- data[trainIndex, ]
+test_data  <- data[-trainIndex, ]
+
+#Trasformiamo i valori di Label da Chr a Factors
+test_data$Label <- factor(test_data$Label)
+
+# Definizione del controllo dell'addestramento 
+fitControl <- trainControl(method = "cv", number = 15)
+```
+
+I modelli scelti per l'analisi non supervisionata sono i seguenti:
+
+-   SVM (Support Vector Machine): Trova l'iperpiano ottimale che massimizza il margine tra le classi. Il kernel RBF permette di catturare relazioni non lineari.
+    -   dato che il Kernel Radiale si basa sulle distanze è essenziale scalare i dati
+-   LDA: Metodo di classificazione lineare che proietta i dati in uno spazio dimensione ridotta massimizzando la separazione tra le classi.
+    -   Le assunzioni sono una distribuzione normale multivariata e matrici di covarianze omogenee.
+
+```{r}
+# Test con boxM dell'omogeneità delle matrici di covarianza
+if (!require("heplots")) install.packages("heplots")
+library(heplots)
+
+box_test <- boxM(sonar_numeric, data$Label)
+print(box_test)
+```
+
+Un p-value cosi basso indica una forte violazione dell'omoschedasticità delle matrici di covarianza, suggerendo l'utilizzo della QDA (quadratica).
+
+### Addestramento QDA e SVM
+
+```{r}
+# QDA
+model_QDA <- train(Label ~ ., data = train_data, method = "qda", trControl = fitControl)
+
+#SVM
+# HP: sigma e cost
+# Tunelenght prova 8x8 combinazioni dei parametri di sigma e cost, in una griglia
+model_SVM <- train(Label ~ ., data = train_data,  method = "svmRadial", trControl = fitControl, preProcess = c("center", "scale"), tuneLength = 8)
+
+pred_QDA <- predict(model_QDA, test_data)
+pred_SVM <- predict(model_SVM, test_data)
+```
+
+```{r}
+plot(model_SVM, main = "SVM - Variazione della accuracy al variare del parametro C")
+```
+
+Questo grafico mostra come l'accuratezza è cambiata durante la cross-validation al variare del parametro di costo (fondamentale per **SVM**):
+
+-   *svmRadial regola il costo e utilizza un singolo valore di sigma basato sulla funzione sigest di kernlab.*
+
+L'accuratezza massima è ottenuta per un costo dal valore di `r model_SVM$bestTune[,2]` e sigma pari a `r model_SVM\$bestTune[,1]\`.
+
+```{r}
+print(model_SVM$bestTune)
+```
+
+### Matrice di confusione QDA
+
+```{r}
+cMatrix_QDA <- confusionMatrix(pred_QDA, test_data$Label)
+print(cMatrix_QDA)
+```
+
+### Matrice di confusione SVM
+
+```{r}
+cMatrix_SVM <- confusionMatrix(pred_SVM, test_data$Label)
+print(cMatrix_SVM)
+```
+
+I risultati mostrano chiaramente che SVM ha generato una classificazione migliore rispetto alla QDA, con accuracy e K nettamente superiori.
+
+QDA:
+
+-   Accuracy sufficiente, ma minore rispetto alla SVM
+
+-   Specificità pari al 74%, è in grado di riconoscere le rocce nella maggior parte dei casi.
+
+SVM:
+
+-   La **SVM** raggiunge il **93%** di accuracy. Questo indica che la complessità del kernel radiale è sufficiente: la proiezione della QDA è stata meno efficace nel mappare le differenze tra mine e rocce incorrendo in piccoli errori di adattamento.
+
+-   Ha una specificità del 95%, sufficiente allo scopo di classificazione.
+
+## 2. Confronto clustering con gruppi reali
+
+In questa sezione confrontiamo i gruppi ottenuti dall'analisi di clustering (non supervisionata) con i gruppi reali della variabile categoriale `Label`.
+
+```{r}
+k_reale <- length(unique(data$Label))
+print(paste("Numero di gruppi reali:", k_reale))
+
+# Utilizziamo i cluster ottenuti dal K-means (km_full) e dal clustering gerarchico (hc_full_cut)
+
+# Aggiungiamo i cluster al dataframe originale
+data$cluster_km <- factor(km_full$cluster)
+data$cluster_hc <- factor(hc_full_cut)
+
+# Creiamo le tabelle di contingenza tra cluster e gruppi reali
+table_km <- table(Cluster_Kmeans = data$cluster_km, Reale = data$Label)
+table_hc <- table(Cluster_HC = data$cluster_hc, Reale = data$Label)
+
+print("Tabella di contingenza: K-means vs Gruppi reali")
+print(table_km)
+
+print("Tabella di contingenza: Gerarchico vs Gruppi reali")
+print(table_hc)
+
+
+# Calcoliamo anche la purezza del clustering
+# La purezza è la percentuale di punti correttamente classificati 
+# dopo aver riordinato i cluster
+purity_km <- sum(apply(table_km, 1, max)) / nrow(data)
+purity_hc <- sum(apply(table_hc, 1, max)) / nrow(data)
+
+print(paste("Purezza  K-means:", round(purity_km, 4)))
+print(paste("Purezza  Gerarchico:", round(purity_hc, 4)))
+```
+
+## 3. Valutare le prestazioni del clustering confrontandole con le previsioni ottenute dai vari metodi di classificazione
+
+Confrontiamo ora le performance del clustering (non supervisionato) con quelle ottenute dai metodi di classificazione (supervisionati).
+
+```{r}
+#  dataframe di confronto
+performance_comparison <- data.frame(
+  Metodo = c("Clustering K-means", 
+             "Clustering Gerarchico",
+             "QDA", 
+             "SVM"),
+  Accuratezza = c(purity_km,
+                  purity_hc,
+                  cMatrix_QDA$overall["Accuracy"],
+                  cMatrix_SVM$overall["Accuracy"]),
+  Tipo = c("Non supervisionato", 
+           "Non supervisionato",
+           "Supervisionato", 
+           "Supervisionato")
+)
+print("Confronto performance: Clustering vs Classificazione")
+print(performance_comparison)
+
+
+# Grafico di confronto
+ggplot(performance_comparison, aes(x = reorder(Metodo, Accuratezza), y = Accuratezza, fill = Tipo)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  coord_flip() +
+  labs(title = "Confronto performance: Clustering vs Metodi di Classificazione",
+       x = "Metodo", y = "Accuratezza") +
+  theme_minimal() +
+  scale_fill_manual(values = c("Non supervisionato" = "skyblue", 
+                                "Supervisionato" = "salmon")) +
+  geom_text(aes(label = round(Accuratezza, 3)), hjust = -0.1, size = 3.5)
+```
+
+# Parte 5: Interpretazione e Discussione
+
+## 1. Risultati della PCA: selezione delle componenti principali
+
+L'analisi in componenti principali ha evidenziato che le prime 3 componenti spiegano gran parte della varianza totale. Per la scelta del numero ottimale di componenti, ci siamo affidati al criterio del **gomito dello Scree Plot**: la curva mostra un'inflessione netta attorno alla componente 3, dopodiché il guadagno marginale in varianza spiegata si riduce sensibilmente.
+
+Dal biplot si osserva inoltre che le frequenze centrali del dataset tendono ad avere loadings negativi sulla PC1, suggerendo che sono le bande di frequenza intermedie a contenere l'informazione discriminante principale tra mine e rocce, mentre le frequenze estreme contribuiscono in modo più marginale.
+
+------------------------------------------------------------------------
+
+## 2. Efficacia del clustering: coerenza con i gruppi reali
+
+I risultati del clustering mostrano un quadro chiaro: **nessuno dei due algoritmi** (K-means e Clustering Gerarchico) è riuscito a separare efficacemente le classi reali *M* e *R*.
+
+La **purezza** di entrambi i metodi si attesta intorno a **0.53**, valore appena superiore a quello atteso da un'assegnazione casuale (50%). Le tabelle di contingenza confermano questa tendenza.
+
+Questo significa che i cluster trovati non corrispondono alle classi biologiche del problema. La spiegazione è geometrica: i segnali sonar delle mine e delle rocce **si sovrappongono nello spazio delle feature**, non formando due distribuzioni distinte. L'algoritmo K-means non riesce a identificare un confine significativo in assenza di informazione sulle etichette.
+
+Il Clustering Gerarchico mostra un comportamento analogo, anche se la struttura del dendrogramma suggerisce la presenza di due macrocluster principali. Il confronto tra HC su dati completi e HC su PCA rivela peraltro una discreta **instabilità**.
+
+L'**indice di Silhouette** medio, compreso tra 0.21 e 0.33 conferma che i cluster sono scarsamente definiti: valori negativi frequenti indicano punti mal classificati, verosimilmente quei campioni che si trovano nella zona di sovrapposizione tra le due classi.
+
+------------------------------------------------------------------------
+
+## 3. Classificazione supervisionata: relazione con il clustering e analisi delle performance
+
+QDA ottiene un'accuratezza inferiore alla SVM. Questo risultato suggerisce che esiste un confine decisionale complesso nello spazio ad alta dimensione (60 feature) capace di separare le classi in modo efficace.
+
+SVM con kernel RBF raggiunge invece un'accuratezza del 93%, sensibilmente superiore. Il kernel radiale è in grado di catturare relazioni non lineari che meglio si adattano alla struttura dei segnali sonar, dimostrando che il confine ottimale non è quadratico ma più flessibile. La cross-validation a 15 fold ha garantito una stima robusta delle performance, mitigando il rischio di overfitting su un dataset di dimensioni moderate (208 osservazioni).
+
+In sintesi, la classificazione e il clustering sono complementari: il clustering ha rivelato che i dati **non hanno una struttura naturalmente separabile**, mentre la classificazione ha dimostrato che **esistono pattern sottili ma sistematici** che, se guidati dalle etichette, permettono di classificare correttamente le osservazioni con alta accuratezza.
+
+------------------------------------------------------------------------
+
+## 4. Limiti dei metodi
+
+**PCA**
+
+Il principale limite della PCA in questo contesto è la **soggettività nella scelta del numero di componenti**. Non esiste una soglia universalmente accettata: scegliere le prime 2 componenti è parsimonioso ma potenzialmente dispersivo; includerne 10 o più introduce ridondanza. Inoltre, la PCA è un metodo **non supervisionato**: le componenti massimizzano la varianza totale, non la separazione tra le classi. È quindi possibile che le direzioni più informative per distinguere mine da rocce non coincidano con le prime componenti principali.
+
+**K-means**
+
+L'algoritmo K-means presenta diverse limitazioni strutturali:
+
+-   **Sensibilità all'inizializzazione**: pur usando `nstart = 50`, il risultato finale dipende dall'inizializzazione stocastica dei centroidi.
+-   **Assunzione di sfericità**: K-means presuppone cluster approssimativamente sferici e di dimensioni simili, ipotesi difficilmente verificabile in dataset reali come Sonar.
+
+**Clustering Gerarchico**
+
+Il clustering gerarchico è deterministico, ma soffre di **irreversibilità**: una fusione errata nelle fasi iniziali non può essere corretta. La scelta del metodo di linkage (Ward nel nostro caso) influenza significativamente la struttura finale dei cluster. Inoltre, la visualizzazione tramite dendogramma diventa poco leggibile con 208 osservazioni.
+
+**QDA**
+
+QDA assume che le classi abbiano **distribuzioni normali multivariate** con **matrici di covarianza omogenee**. Queste ipotesi sono raramente verificate in pratica. Nonostante questo, il modello performa bene, probabilmente grazie alla regolarizzazione implicita introdotta dalla cross-validation.
+
+**SVM**
+
+La SVM con kernel RBF richiede la **ottimizzazione di iperparametri** (`C` e `sigma`). Con un campione di soli 208 osservazioni, la stima di questi iperparametri può essere instabile e portare a risultati variabili tra diverse esecuzioni. Nonostante questo i risultati sono sufficienti e migliori della QDA
